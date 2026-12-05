@@ -1,0 +1,6 @@
+{
+  "name": "Crestview Academy School Management System",
+  "description": "Integrated school website and management platform with Online Admissions, Fees & UPI Payments, Attendance Tracking, Report Card PDFs, Notices, and Admin, Teacher, Student, and Parent dashboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
