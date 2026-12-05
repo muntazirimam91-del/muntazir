@@ -11,10 +11,13 @@ import {
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
+  username: text('username').notNull().default(''),
   email: text('email').notNull(),
   name: text('name').notNull().default(''),
   role: text('role').notNull().default('parent'), // 'admin' | 'teacher' | 'student' | 'parent'
   phone: text('phone').notNull().default(''),
+  passwordHash: text('password_hash').notNull().default(''),
+  linkedEntityId: integer('linked_entity_id'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -246,3 +249,14 @@ export const notificationLogs = pgTable('notification_logs', {
   externalMessageId: text('external_message_id').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const galleryPhotos = pgTable('gallery_photos', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  caption: text('caption').notNull().default(''),
+  category: text('category').notNull().default('Campus'), // 'Campus' | 'Events' | 'Sports' | 'Academics'
+  imageData: text('image_data').notNull(),
+  uploadedBy: text('uploaded_by').notNull().default('Administration'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+

@@ -1,8 +1,6 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase';
-import { apiFetch } from '../lib/api';
-import type { AppUser, ParentItem, StudentItem, TeacherItem } from '../types';
+import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import { apiFetch, setAuthToken } from '../lib/api';
+import type { AppUser, ParentItem, StudentItem, TeacherItem, UserRole } from '../types';
 
 interface AuthMeResponse {
   user: AppUser;
@@ -17,23 +15,32 @@ interface AuthMeResponse {
 }
 
 interface AuthContextValue {
-  firebaseUser: User | null;
   appUser: AppUser | null;
   profile: AuthMeResponse | null;
   loading: boolean;
+  adminSetupRequired: boolean;
   authError: string | null;
-  signInWithGoogle: () => Promise<boolean>;
-  logout: () => Promise<void>;
+  loginWithCredentials: (role: UserRole, identifier: string, password: string) => Promise<boolean>;
+  setupFirstAdmin: (username: string, password: string) => Promise<boolean>;
+  logout: () => void;
   refreshProfile: () => Promise<void>;
+  clearAuthError: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<AuthMeResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [adminSetupRequired, setAdminSetupRequired] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiFetch<{ adminSetupRequired: boolean }>('/api/auth/status')
+      .then((res) => setAdminSetupRequired(Boolean(res.adminSetupRequired)))
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
 
   const fetchBackendProfile = useCallback(async () => {
     try {
@@ -43,51 +50,70 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to load account profile');
       setProfile(null);
+      setAuthToken(null);
     }
   }, []);
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      if (user) {
+  const loginWithCredentials = useCallback(
+    async (role: UserRole, identifier: string, password: string) => {
+      setAuthError(null);
+      try {
+        const res = await apiFetch<{ token: string; user: AppUser }>('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ role, identifier: identifier.trim(), password }),
+        });
+        setAuthToken(res.token);
         await fetchBackendProfile();
-      } else {
-        setProfile(null);
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Invalid login credentials');
+        return false;
       }
-      setLoading(false);
-    });
-    return () => unsubscribe();
-  }, [fetchBackendProfile]);
+    },
+    [fetchBackendProfile]
+  );
 
-  const signInWithGoogle = useCallback(async () => {
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleAuthProvider);
-      await fetchBackendProfile();
-      return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Sign-in cancelled or failed.';
-      setAuthError(message);
-      return false;
-    }
-  }, [fetchBackendProfile]);
+  const setupFirstAdmin = useCallback(
+    async (username: string, password: string) => {
+      setAuthError(null);
+      try {
+        const res = await apiFetch<{ token: string; user: AppUser }>('/api/auth/setup-admin', {
+          method: 'POST',
+          body: JSON.stringify({ username: username.trim(), password }),
+        });
+        setAuthToken(res.token);
+        setAdminSetupRequired(false);
+        await fetchBackendProfile();
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Unable to complete admin setup');
+        return false;
+      }
+    },
+    [fetchBackendProfile]
+  );
 
-  const logout = useCallback(async () => {
-    await signOut(auth);
+  const logout = useCallback(() => {
+    setAuthToken(null);
     setProfile(null);
+    setAuthError(null);
   }, []);
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
 
   return (
     <AuthContext.Provider
       value={{
-        firebaseUser,
         appUser: profile?.user ?? null,
         profile,
         loading,
+        adminSetupRequired,
         authError,
-        signInWithGoogle,
+        loginWithCredentials,
+        setupFirstAdmin,
         logout,
         refreshProfile: fetchBackendProfile,
+        clearAuthError,
       }}
     >
       {children}

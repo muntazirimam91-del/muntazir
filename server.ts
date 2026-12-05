@@ -13,6 +13,7 @@ import {
   examResults,
   exams,
   feeRecords,
+  galleryPhotos,
   notices,
   notificationLogs,
   parents,
@@ -25,6 +26,12 @@ import {
 import { calculateGrade, ensureInitialSeed } from './src/db/seed.ts';
 import { AuthRequest, requireAuth, requireRole } from './src/middleware/auth.ts';
 import { sendWhatsAppNotification } from './src/server/whatsapp.ts';
+import {
+  createSessionToken,
+  hashPassword,
+  safeEqualString,
+  verifyPassword,
+} from './src/server/password.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -68,6 +75,48 @@ app.get('/api/public/overview', async (_req, res) => {
       .from(classes)
       .orderBy(classes.gradeLevel, classes.section);
 
+    let gallery = await db
+      .select()
+      .from(galleryPhotos)
+      .orderBy(desc(galleryPhotos.createdAt))
+      .limit(24);
+
+    if (gallery.length === 0) {
+      gallery = await db
+        .insert(galleryPhotos)
+        .values([
+          {
+            title: 'Main Academic Quad',
+            caption: 'Sunlit limestone courtyard connecting the primary, middle, and senior academic wings.',
+            category: 'Campus',
+            imageData: '/src/assets/images/hero_school_campus_1796487628803.jpg',
+            uploadedBy: 'Administration',
+          },
+          {
+            title: 'Athletics Track & Pavilion',
+            caption: 'Eight-lane synthetic running track, regulation football pitch, and covered pavilion.',
+            category: 'Sports',
+            imageData: '/src/assets/images/gallery_sports_complex_1796487624314.jpg',
+            uploadedBy: 'Administration',
+          },
+          {
+            title: 'Performing Arts Auditorium',
+            caption: '420-seat acoustic auditorium for debates, annual concerts, and science symposia.',
+            category: 'Events',
+            imageData: '/src/assets/images/gallery_auditorium_1796487625901.jpg',
+            uploadedBy: 'Administration',
+          },
+          {
+            title: 'Central Learning Commons',
+            caption: 'Over 28,000 print volumes, digital research journals, and quiet seminar tables.',
+            category: 'Academics',
+            imageData: '/src/assets/images/facility_library_1796487626704.jpg',
+            uploadedBy: 'Administration',
+          },
+        ])
+        .returning();
+    }
+
     const [{ studentCount }] = await db
       .select({ studentCount: sql<number>`count(*)::int` })
       .from(students);
@@ -79,6 +128,7 @@ app.get('/api/public/overview', async (_req, res) => {
       settings: settingsRow ?? null,
       notices: publishedNotices,
       classes: allClasses,
+      gallery,
       stats: {
         students: studentCount,
         teachers: teacherCount,
@@ -347,8 +397,248 @@ app.get('/api/public/results', async (req, res) => {
 });
 
 // ==========================================
-// 2. AUTH PROFILE ROUTE
+// 2. SIMPLE ROLE-BASED LOGIN & AUTH ROUTES
 // ==========================================
+
+async function upsertPortalCredential(params: {
+  role: 'admin' | 'teacher' | 'student' | 'parent';
+  linkedEntityId: number | null;
+  username: string;
+  email: string;
+  name: string;
+  phone?: string;
+  password: string;
+}) {
+  const uid =
+    params.role === 'admin'
+      ? 'local-admin-primary'
+      : `local-${params.role}-${params.linkedEntityId ?? Date.now()}`;
+  const passwordHash = hashPassword(params.password);
+  const [saved] = await db
+    .insert(users)
+    .values({
+      uid,
+      username: params.username.trim(),
+      email: params.email.trim().toLowerCase(),
+      name: params.name.trim(),
+      role: params.role,
+      phone: params.phone?.trim() || '',
+      passwordHash,
+      linkedEntityId: params.linkedEntityId,
+    })
+    .onConflictDoUpdate({
+      target: users.uid,
+      set: {
+        username: params.username.trim(),
+        email: params.email.trim().toLowerCase(),
+        name: params.name.trim(),
+        phone: params.phone?.trim() || '',
+        passwordHash,
+        linkedEntityId: params.linkedEntityId,
+      },
+    })
+    .returning({
+      id: users.id,
+      uid: users.uid,
+      username: users.username,
+      email: users.email,
+      name: users.name,
+      role: users.role,
+      phone: users.phone,
+      linkedEntityId: users.linkedEntityId,
+    });
+  return saved;
+}
+
+app.get('/api/auth/status', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    if (process.env.ADMIN_PASSWORD?.trim()) {
+      return res.json({ adminSetupRequired: false });
+    }
+    const existingAdmins = await db
+      .select({ id: users.id, passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.role, 'admin'));
+    const hasConfiguredAdmin = existingAdmins.some((a) => Boolean(a.passwordHash));
+    res.json({ adminSetupRequired: !hasConfiguredAdmin });
+  } catch (error) {
+    handleRouteError(res, error, 'Failed to check auth status');
+  }
+});
+
+const setupAdminSchema = z.object({
+  username: z.string().trim().min(3).max(60).default('admin'),
+  password: z.string().min(6).max(120),
+});
+
+app.post('/api/auth/setup-admin', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    if (process.env.ADMIN_PASSWORD?.trim()) {
+      return res.status(403).json({ error: 'Admin password is already configured via server secrets.' });
+    }
+    const existingAdmins = await db
+      .select({ id: users.id, passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.role, 'admin'));
+    if (existingAdmins.some((a) => Boolean(a.passwordHash))) {
+      return res.status(403).json({ error: 'Admin account is already initialized.' });
+    }
+
+    const parsed = setupAdminSchema.parse(req.body);
+    const adminUser = await upsertPortalCredential({
+      role: 'admin',
+      linkedEntityId: null,
+      username: parsed.username,
+      email: 'admin@crestviewacademy.edu.in',
+      name: 'School Administrator',
+      password: parsed.password,
+    });
+
+    const token = createSessionToken({
+      userId: adminUser.id,
+      uid: adminUser.uid,
+      role: 'admin',
+    });
+
+    res.status(201).json({ token, user: adminUser });
+  } catch (error) {
+    handleRouteError(res, error, 'Failed to complete admin setup');
+  }
+});
+
+const loginSchema = z.object({
+  role: z.enum(['admin', 'teacher', 'student', 'parent']),
+  identifier: z.string().trim().min(1).max(120),
+  password: z.string().min(1).max(120),
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const parsed = loginSchema.parse(req.body);
+    const idLower = parsed.identifier.toLowerCase();
+
+    if (parsed.role === 'admin') {
+      const envAdminPass = process.env.ADMIN_PASSWORD?.trim();
+      const adminRows = await db
+        .select()
+        .from(users)
+        .where(eq(users.role, 'admin'));
+
+      const matchedAdmin = adminRows.find(
+        (u) =>
+          u.username.toLowerCase() === idLower ||
+          u.email.toLowerCase() === idLower ||
+          idLower === 'admin'
+      );
+
+      if (envAdminPass) {
+        if (!safeEqualString(parsed.password, envAdminPass)) {
+          return res.status(401).json({ error: 'Invalid admin username or password.' });
+        }
+        let adminUser = matchedAdmin;
+        if (!adminUser) {
+          const created = await upsertPortalCredential({
+            role: 'admin',
+            linkedEntityId: null,
+            username: 'admin',
+            email: 'admin@crestviewacademy.edu.in',
+            name: 'School Administrator',
+            password: envAdminPass,
+          });
+          const token = createSessionToken({
+            userId: created.id,
+            uid: created.uid,
+            role: 'admin',
+          });
+          return res.json({ token, user: created });
+        }
+        const token = createSessionToken({
+          userId: adminUser.id,
+          uid: adminUser.uid,
+          role: 'admin',
+        });
+        return res.json({
+          token,
+          user: {
+            id: adminUser.id,
+            uid: adminUser.uid,
+            username: adminUser.username,
+            email: adminUser.email,
+            name: adminUser.name,
+            role: adminUser.role,
+            phone: adminUser.phone,
+          },
+        });
+      }
+
+      if (!matchedAdmin || !verifyPassword(parsed.password, matchedAdmin.passwordHash)) {
+        return res.status(401).json({ error: 'Invalid admin username or password.' });
+      }
+
+      const token = createSessionToken({
+        userId: matchedAdmin.id,
+        uid: matchedAdmin.uid,
+        role: 'admin',
+      });
+      return res.json({
+        token,
+        user: {
+          id: matchedAdmin.id,
+          uid: matchedAdmin.uid,
+          username: matchedAdmin.username,
+          email: matchedAdmin.email,
+          name: matchedAdmin.name,
+          role: matchedAdmin.role,
+          phone: matchedAdmin.phone,
+        },
+      });
+    }
+
+    // Teacher, Parent, or Student login
+    const roleUsers = await db
+      .select()
+      .from(users)
+      .where(eq(users.role, parsed.role));
+
+    const matched = roleUsers.find(
+      (u) =>
+        (u.username && u.username.toLowerCase() === idLower) ||
+        (u.email && u.email.toLowerCase() === idLower) ||
+        (u.phone && u.phone.replace(/[^\d]/g, '') === parsed.identifier.replace(/[^\d]/g, '') && u.phone.replace(/[^\d]/g, '').length >= 8)
+    );
+
+    if (!matched || !matched.passwordHash || !verifyPassword(parsed.password, matched.passwordHash)) {
+      return res.status(401).json({
+        error: `Invalid ${parsed.role} login ID or password. Ask the School Admin to create or reset your password.`,
+      });
+    }
+
+    const token = createSessionToken({
+      userId: matched.id,
+      uid: matched.uid,
+      role: matched.role as 'admin' | 'teacher' | 'student' | 'parent',
+    });
+
+    res.json({
+      token,
+      user: {
+        id: matched.id,
+        uid: matched.uid,
+        username: matched.username,
+        email: matched.email,
+        name: matched.name,
+        role: matched.role,
+        phone: matched.phone,
+        linkedEntityId: matched.linkedEntityId,
+      },
+    });
+  } catch (error) {
+    handleRouteError(res, error, 'Login failed');
+  }
+});
 
 app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -356,23 +646,17 @@ app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
     const user = req.appUser!;
     const lowerEmail = user.email.toLowerCase();
 
-    const [linkedTeacher] = await db
-      .select()
-      .from(teachers)
-      .where(sql`lower(${teachers.email}) = ${lowerEmail}`)
-      .limit(1);
+    const [linkedTeacher] = user.role === 'teacher' && user.linkedEntityId
+      ? await db.select().from(teachers).where(eq(teachers.id, user.linkedEntityId)).limit(1)
+      : await db.select().from(teachers).where(sql`lower(${teachers.email}) = ${lowerEmail}`).limit(1);
 
-    const [linkedParent] = await db
-      .select()
-      .from(parents)
-      .where(sql`lower(${parents.email}) = ${lowerEmail}`)
-      .limit(1);
+    const [linkedParent] = user.role === 'parent' && user.linkedEntityId
+      ? await db.select().from(parents).where(eq(parents.id, user.linkedEntityId)).limit(1)
+      : await db.select().from(parents).where(sql`lower(${parents.email}) = ${lowerEmail}`).limit(1);
 
-    const [linkedStudent] = await db
-      .select()
-      .from(students)
-      .where(sql`lower(${students.email}) = ${lowerEmail}`)
-      .limit(1);
+    const [linkedStudent] = user.role === 'student' && user.linkedEntityId
+      ? await db.select().from(students).where(eq(students.id, user.linkedEntityId)).limit(1)
+      : await db.select().from(students).where(sql`lower(${students.email}) = ${lowerEmail}`).limit(1);
 
     let adminLists;
     if (user.role === 'admin') {
@@ -593,18 +877,33 @@ const teacherSchema = z.object({
   specialization: z.string().trim().max(100).default('General'),
   assignedClassId: z.coerce.number().int().positive().nullable().optional(),
   joiningDate: z.string().default(() => new Date().toISOString().slice(0, 10)),
+  portalPassword: z.string().min(4).max(120).optional().or(z.literal('')),
 });
 
 app.post('/api/admin/teachers', requireAuth, requireRole('admin'), async (req, res) => {
   try {
     const parsed = teacherSchema.parse(req.body);
+    const { portalPassword, ...teacherData } = parsed;
     const [created] = await db
       .insert(teachers)
       .values({
-        ...parsed,
-        assignedClassId: parsed.assignedClassId ?? null,
+        ...teacherData,
+        assignedClassId: teacherData.assignedClassId ?? null,
       })
       .returning();
+
+    if (portalPassword) {
+      await upsertPortalCredential({
+        role: 'teacher',
+        linkedEntityId: created.id,
+        username: created.employeeId,
+        email: created.email,
+        name: created.name,
+        phone: created.phone,
+        password: portalPassword,
+      });
+    }
+
     res.status(201).json({ teacher: created });
   } catch (error) {
     handleRouteError(res, error, 'Failed to add teacher');
@@ -637,12 +936,27 @@ const parentSchema = z.object({
   whatsappNumber: z.string().trim().min(8).max(20),
   occupation: z.string().trim().max(100).optional().default(''),
   address: z.string().trim().max(300).optional().default(''),
+  portalPassword: z.string().min(4).max(120).optional().or(z.literal('')),
 });
 
 app.post('/api/admin/parents', requireAuth, requireRole('admin'), async (req, res) => {
   try {
     const parsed = parentSchema.parse(req.body);
-    const [created] = await db.insert(parents).values(parsed).returning();
+    const { portalPassword, ...parentData } = parsed;
+    const [created] = await db.insert(parents).values(parentData).returning();
+
+    if (portalPassword) {
+      await upsertPortalCredential({
+        role: 'parent',
+        linkedEntityId: created.id,
+        username: created.email,
+        email: created.email,
+        name: created.name,
+        phone: created.phone,
+        password: portalPassword,
+      });
+    }
+
     res.status(201).json({ parent: created });
   } catch (error) {
     handleRouteError(res, error, 'Failed to add parent');
@@ -705,23 +1019,38 @@ const studentSchema = z.object({
   email: z.string().trim().optional().default(''),
   phone: z.string().trim().optional().default(''),
   address: z.string().trim().optional().default(''),
+  portalPassword: z.string().min(4).max(120).optional().or(z.literal('')),
 });
 
 app.post('/api/admin/students', requireAuth, requireRole('admin'), async (req, res) => {
   try {
     const parsed = studentSchema.parse(req.body);
+    const { portalPassword, ...studentData } = parsed;
     const admissionNumber =
-      parsed.admissionNumber ||
+      studentData.admissionNumber ||
       `CRV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const [created] = await db
       .insert(students)
       .values({
-        ...parsed,
+        ...studentData,
         admissionNumber,
-        classId: parsed.classId ?? null,
-        parentId: parsed.parentId ?? null,
+        classId: studentData.classId ?? null,
+        parentId: studentData.parentId ?? null,
       })
       .returning();
+
+    if (portalPassword) {
+      await upsertPortalCredential({
+        role: 'student',
+        linkedEntityId: created.id,
+        username: created.rollNumber,
+        email: created.email || `${created.rollNumber.toLowerCase()}@student.crestview.edu.in`,
+        name: created.name,
+        phone: created.phone,
+        password: portalPassword,
+      });
+    }
+
     res.status(201).json({ student: created });
   } catch (error) {
     handleRouteError(res, error, 'Failed to enroll student');
@@ -1203,13 +1532,118 @@ app.put('/api/admin/site-settings', requireAuth, requireRole('admin'), async (re
   }
 });
 
-// --- Users & Notification Logs ---
+// --- Photo Gallery Management ---
+app.get('/api/admin/gallery', requireAuth, requireRole('admin'), async (_req, res) => {
+  try {
+    const rows = await db
+      .select()
+      .from(galleryPhotos)
+      .orderBy(desc(galleryPhotos.createdAt));
+    res.json({ gallery: rows });
+  } catch (error) {
+    handleRouteError(res, error, 'Failed to load gallery photos');
+  }
+});
+
+const galleryPhotoSchema = z.object({
+  title: z.string().trim().min(2).max(120),
+  caption: z.string().trim().max(300).optional().default(''),
+  category: z.enum(['Campus', 'Events', 'Sports', 'Academics']).default('Campus'),
+  imageData: z
+    .string()
+    .min(10)
+    .max(1_400_000)
+    .refine(
+      (val) =>
+        /^data:image\/(jpeg|jpg|png|webp);base64,/.test(val) ||
+        val.startsWith('/src/assets/images/'),
+      'Upload a valid JPEG, PNG, or WebP image'
+    ),
+});
+
+app.post('/api/admin/gallery', requireAuth, requireRole('admin'), async (req: AuthRequest, res) => {
+  try {
+    const parsed = galleryPhotoSchema.parse(req.body);
+    const [created] = await db
+      .insert(galleryPhotos)
+      .values({
+        title: parsed.title,
+        caption: parsed.caption,
+        category: parsed.category,
+        imageData: parsed.imageData,
+        uploadedBy: req.appUser?.name || 'Administration',
+      })
+      .returning();
+    res.status(201).json({ photo: created });
+  } catch (error) {
+    handleRouteError(res, error, 'Failed to upload gallery photo');
+  }
+});
+
+app.delete('/api/admin/gallery/:id', requireAuth, requireRole('admin'), async (req, res) => {
+  try {
+    await db.delete(galleryPhotos).where(eq(galleryPhotos.id, Number(req.params.id)));
+    res.json({ deleted: true });
+  } catch (error) {
+    handleRouteError(res, error, 'Failed to delete gallery photo');
+  }
+});
+
+// --- Users, Passwords & Notification Logs ---
 app.get('/api/admin/users', requireAuth, requireRole('admin'), async (_req, res) => {
   try {
-    const rows = await db.select().from(users).orderBy(desc(users.createdAt));
-    res.json({ users: rows });
+    const rows = await db
+      .select({
+        id: users.id,
+        uid: users.uid,
+        username: users.username,
+        email: users.email,
+        name: users.name,
+        role: users.role,
+        phone: users.phone,
+        linkedEntityId: users.linkedEntityId,
+        passwordHash: users.passwordHash,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .orderBy(desc(users.createdAt));
+
+    res.json({
+      users: rows.map(({ passwordHash, ...rest }) => ({
+        ...rest,
+        hasPassword: Boolean(passwordHash),
+      })),
+    });
   } catch (error) {
     handleRouteError(res, error, 'Failed to load users');
+  }
+});
+
+const credentialSchema = z.object({
+  role: z.enum(['admin', 'teacher', 'student', 'parent']),
+  linkedEntityId: z.coerce.number().int().positive().nullable().optional(),
+  username: z.string().trim().min(2).max(120),
+  email: z.string().trim().max(120).optional().default(''),
+  name: z.string().trim().min(1).max(120),
+  phone: z.string().trim().max(30).optional().default(''),
+  password: z.string().min(4).max(120),
+});
+
+app.post('/api/admin/credentials', requireAuth, requireRole('admin'), async (req, res) => {
+  try {
+    const parsed = credentialSchema.parse(req.body);
+    const saved = await upsertPortalCredential({
+      role: parsed.role,
+      linkedEntityId: parsed.linkedEntityId ?? null,
+      username: parsed.username,
+      email: parsed.email || `${parsed.username.toLowerCase().replace(/[^a-z0-9]/g, '')}@portal.crestview.edu.in`,
+      name: parsed.name,
+      phone: parsed.phone,
+      password: parsed.password,
+    });
+    res.json({ user: { ...saved, hasPassword: true } });
+  } catch (error) {
+    handleRouteError(res, error, 'Failed to save portal login credentials');
   }
 });
 
@@ -1221,7 +1655,15 @@ app.patch('/api/admin/users/:id/role', requireAuth, requireRole('admin'), async 
       .update(users)
       .set({ role })
       .where(eq(users.id, id))
-      .returning();
+      .returning({
+        id: users.id,
+        uid: users.uid,
+        username: users.username,
+        email: users.email,
+        name: users.name,
+        role: users.role,
+        phone: users.phone,
+      });
     res.json({ user: updated });
   } catch (error) {
     handleRouteError(res, error, 'Failed to update user role');
@@ -1259,11 +1701,13 @@ app.get('/api/teacher/workspace', requireAuth, requireRole('teacher', 'admin'), 
         .limit(1);
       teacherProfile = t ?? null;
     } else if (user.role === 'teacher') {
-      const [t] = await db
-        .select()
-        .from(teachers)
-        .where(sql`lower(${teachers.email}) = ${user.email.toLowerCase()}`)
-        .limit(1);
+      const [t] = user.linkedEntityId
+        ? await db.select().from(teachers).where(eq(teachers.id, user.linkedEntityId)).limit(1)
+        : await db
+            .select()
+            .from(teachers)
+            .where(sql`lower(${teachers.email}) = ${user.email.toLowerCase()}`)
+            .limit(1);
       teacherProfile = t ?? null;
     }
 
@@ -1552,11 +1996,13 @@ app.get('/api/portal/parent', requireAuth, async (req: AuthRequest, res) => {
       const [firstP] = await db.select().from(parents).orderBy(parents.id).limit(1);
       parentRow = firstP ?? null;
     } else {
-      const [p] = await db
-        .select()
-        .from(parents)
-        .where(sql`lower(${parents.email}) = ${user.email.toLowerCase()}`)
-        .limit(1);
+      const [p] = user.linkedEntityId
+        ? await db.select().from(parents).where(eq(parents.id, user.linkedEntityId)).limit(1)
+        : await db
+            .select()
+            .from(parents)
+            .where(sql`lower(${parents.email}) = ${user.email.toLowerCase()}`)
+            .limit(1);
       parentRow = p ?? null;
     }
 
@@ -1665,11 +2111,13 @@ app.get('/api/portal/student', requireAuth, async (req: AuthRequest, res) => {
       const [firstS] = await db.select().from(students).orderBy(students.id).limit(1);
       studentRow = firstS ?? null;
     } else {
-      const [s] = await db
-        .select()
-        .from(students)
-        .where(sql`lower(${students.email}) = ${user.email.toLowerCase()}`)
-        .limit(1);
+      const [s] = user.linkedEntityId
+        ? await db.select().from(students).where(eq(students.id, user.linkedEntityId)).limit(1)
+        : await db
+            .select()
+            .from(students)
+            .where(sql`lower(${students.email}) = ${user.email.toLowerCase()}`)
+            .limit(1);
       studentRow = s ?? null;
     }
 
@@ -1767,8 +2215,8 @@ app.post('/api/fees/:id/pay', requireAuth, async (req: AuthRequest, res) => {
     const userEmail = user.email.toLowerCase();
     const isOwner =
       user.role === 'admin' ||
-      row.student.email.toLowerCase() === userEmail ||
-      (row.parent && row.parent.email.toLowerCase() === userEmail);
+      (user.role === 'student' && (user.linkedEntityId === row.student.id || row.student.email.toLowerCase() === userEmail)) ||
+      (user.role === 'parent' && row.parent && (user.linkedEntityId === row.parent.id || row.parent.email.toLowerCase() === userEmail));
 
     if (!isOwner) {
       return res.status(403).json({ error: 'Forbidden: You cannot pay another student’s fee record' });

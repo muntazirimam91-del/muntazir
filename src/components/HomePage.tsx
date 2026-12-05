@@ -8,7 +8,7 @@ import {
   Phone,
   X,
 } from 'lucide-react';
-import type { ClassItem, NoticeItem, SiteSettings } from '../types';
+import type { ClassItem, GalleryPhotoItem, NoticeItem, SiteSettings } from '../types';
 import { formatCurrency, formatDate } from '../lib/api';
 import { MediaImage } from './MediaImage';
 import type { PublicPage } from './Navbar';
@@ -24,6 +24,7 @@ interface HomePageProps {
   settings: SiteSettings;
   notices: NoticeItem[];
   classes: ClassItem[];
+  gallery: GalleryPhotoItem[];
   stats: { students: number; teachers: number; classes: number };
   onNavigate: (page: PublicPage) => void;
   onOpenLogin: () => void;
@@ -34,6 +35,7 @@ export function HomePage({
   settings,
   notices,
   classes,
+  gallery,
   stats,
   onNavigate,
   onOpenLogin,
@@ -48,28 +50,35 @@ export function HomePage({
       ? notices
       : notices.filter((n) => n.category === noticeFilter || (noticeFilter === 'holiday' && n.isHoliday));
 
-  const galleryItems = [
-    {
-      src: HERO_IMAGE,
-      title: 'Main Academic Quad',
-      caption: 'Sunlit limestone courtyard connecting the primary, middle, and senior academic wings.',
-    },
-    {
-      src: SPORTS_IMAGE,
-      title: 'Athletics Track & Pavilion',
-      caption: 'Eight-lane synthetic running track, regulation football pitch, and covered pavilion.',
-    },
-    {
-      src: AUDITORIUM_IMAGE,
-      title: 'Performing Arts Auditorium',
-      caption: '420-seat acoustic auditorium for debates, annual concerts, and science symposia.',
-    },
-    {
-      src: LIBRARY_IMAGE,
-      title: 'Central Learning Commons',
-      caption: 'Over 28,000 print volumes, digital research journals, and quiet seminar tables.',
-    },
-  ];
+  const galleryItems =
+    gallery.length > 0
+      ? gallery.map((item) => ({
+          src: item.imageData,
+          title: item.title,
+          caption: item.caption || item.category,
+        }))
+      : [
+          {
+            src: HERO_IMAGE,
+            title: 'Main Academic Quad',
+            caption: 'Sunlit limestone courtyard connecting the primary, middle, and senior academic wings.',
+          },
+          {
+            src: SPORTS_IMAGE,
+            title: 'Athletics Track & Pavilion',
+            caption: 'Eight-lane synthetic running track, regulation football pitch, and covered pavilion.',
+          },
+          {
+            src: AUDITORIUM_IMAGE,
+            title: 'Performing Arts Auditorium',
+            caption: '420-seat acoustic auditorium for debates, annual concerts, and science symposia.',
+          },
+          {
+            src: LIBRARY_IMAGE,
+            title: 'Central Learning Commons',
+            caption: 'Over 28,000 print volumes, digital research journals, and quiet seminar tables.',
+          },
+        ];
 
   const handleContactSubmit = (e: React.FormEvent) => {
     e.preventDefault();

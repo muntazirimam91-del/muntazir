@@ -3,10 +3,23 @@ export type UserRole = 'admin' | 'teacher' | 'student' | 'parent';
 export interface AppUser {
   id: number;
   uid: string;
+  username?: string;
   email: string;
   name: string;
   role: UserRole;
   phone: string;
+  linkedEntityId?: number | null;
+  hasPassword?: boolean;
+}
+
+export interface GalleryPhotoItem {
+  id: number;
+  title: string;
+  caption: string;
+  category: string;
+  imageData: string;
+  uploadedBy: string;
+  createdAt: string;
 }
 
 export interface SiteSettings {

@@ -7,6 +7,7 @@ import {
   examResults,
   exams,
   feeRecords,
+  galleryPhotos,
   notices,
   notificationLogs,
   parents,
@@ -614,6 +615,44 @@ export async function ensureInitialSeed(): Promise<void> {
         deliveryStatus: 'queued',
       },
     ]);
+
+    // Seed initial gallery photos if empty
+    const [{ count: galleryCount }] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(galleryPhotos);
+
+    if (galleryCount === 0) {
+      await db.insert(galleryPhotos).values([
+        {
+          title: 'Main Academic Quad',
+          caption: 'Sunlit limestone courtyard connecting the primary, middle, and senior academic wings.',
+          category: 'Campus',
+          imageData: '/src/assets/images/hero_school_campus_1796487628803.jpg',
+          uploadedBy: 'Administration',
+        },
+        {
+          title: 'Athletics Track & Pavilion',
+          caption: 'Eight-lane synthetic running track, regulation football pitch, and covered pavilion.',
+          category: 'Sports',
+          imageData: '/src/assets/images/gallery_sports_complex_1796487624314.jpg',
+          uploadedBy: 'Administration',
+        },
+        {
+          title: 'Performing Arts Auditorium',
+          caption: '420-seat acoustic auditorium for debates, annual concerts, and science symposia.',
+          category: 'Events',
+          imageData: '/src/assets/images/gallery_auditorium_1796487625901.jpg',
+          uploadedBy: 'Administration',
+        },
+        {
+          title: 'Central Learning Commons',
+          caption: 'Over 28,000 print volumes, digital research journals, and quiet seminar tables.',
+          category: 'Academics',
+          imageData: '/src/assets/images/facility_library_1796487626704.jpg',
+          uploadedBy: 'Administration',
+        },
+      ]);
+    }
 
     seededChecked = true;
   } catch (error) {

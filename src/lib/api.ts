@@ -1,4 +1,12 @@
-import { auth } from './firebase';
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  inMemoryAuthToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
 
 export async function apiFetch<T>(
   url: string,
@@ -10,10 +18,8 @@ export async function apiFetch<T>(
     ...(headers as Record<string, string>),
   };
 
-  const currentUser = auth.currentUser;
-  if (currentUser) {
-    const token = await currentUser.getIdToken();
-    finalHeaders.Authorization = `Bearer ${token}`;
+  if (inMemoryAuthToken) {
+    finalHeaders.Authorization = `Bearer ${inMemoryAuthToken}`;
   } else if (requireAuth) {
     throw new Error('Please sign in to access this feature.');
   }

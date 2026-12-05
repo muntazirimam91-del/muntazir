@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Lock, X } from 'lucide-react';
+import { Eye, EyeOff, Lock, X } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import type { ClassItem, NoticeItem, SiteSettings } from './types';
+import type { ClassItem, GalleryPhotoItem, NoticeItem, SiteSettings, UserRole } from './types';
 import { apiFetch } from './lib/api';
 import { Navbar, type PublicPage } from './components/Navbar';
 import { HomePage } from './components/HomePage';
@@ -32,14 +32,29 @@ const DEFAULT_SETTINGS: SiteSettings = {
 };
 
 function SchoolAppInner() {
-  const { appUser, loading: authLoading, authError, signInWithGoogle } = useAuth();
+  const {
+    appUser,
+    loading: authLoading,
+    adminSetupRequired,
+    authError,
+    loginWithCredentials,
+    setupFirstAdmin,
+    clearAuthError,
+  } = useAuth();
   const [page, setPage] = useState<PublicPage>('home');
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+
+  // Simple Role Login State
+  const [loginRole, setLoginRole] = useState<UserRole>('admin');
+  const [identifier, setIdentifier] = useState('admin');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
 
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [classes, setClasses] = useState<ClassItem[]>([]);
+  const [gallery, setGallery] = useState<GalleryPhotoItem[]>([]);
   const [stats, setStats] = useState({ students: 0, teachers: 0, classes: 0 });
 
   const loadPublicOverview = useCallback(async () => {
@@ -48,11 +63,13 @@ function SchoolAppInner() {
         settings: SiteSettings | null;
         notices: NoticeItem[];
         classes: ClassItem[];
+        gallery?: GalleryPhotoItem[];
         stats: { students: number; teachers: number; classes: number };
       }>('/api/public/overview');
       if (data.settings) setSettings(data.settings);
       setNotices(data.notices ?? []);
       setClasses(data.classes ?? []);
+      setGallery(data.gallery ?? []);
       if (data.stats) setStats(data.stats);
     } catch {
       // Keep default fallback settings so public page never breaks
@@ -62,6 +79,17 @@ function SchoolAppInner() {
   useEffect(() => {
     loadPublicOverview();
   }, [loadPublicOverview]);
+
+  const handleRoleSwitch = (role: UserRole) => {
+    setLoginRole(role);
+    clearAuthError();
+    setPassword('');
+    if (role === 'admin') {
+      setIdentifier('admin');
+    } else {
+      setIdentifier('');
+    }
+  };
 
   const handleNavigate = (target: PublicPage) => {
     if (target === 'notices') {
@@ -86,14 +114,43 @@ function SchoolAppInner() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleCredentialSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!identifier.trim() || !password) return;
     setSigningIn(true);
-    const ok = await signInWithGoogle();
+    const ok =
+      adminSetupRequired && loginRole === 'admin'
+        ? await setupFirstAdmin(identifier, password)
+        : await loginWithCredentials(loginRole, identifier, password);
     setSigningIn(false);
     if (ok) {
+      setPassword('');
       setLoginModalOpen(false);
       setPage('dashboard');
     }
+  };
+
+  const identifierConfig: Record<UserRole, { label: string; placeholder: string; hint: string }> = {
+    admin: {
+      label: 'Admin Username or Email',
+      placeholder: 'admin',
+      hint: 'Use your School Admin username and password.',
+    },
+    teacher: {
+      label: 'Teacher Employee ID or Email',
+      placeholder: 'e.g. TCH-2019-01 or teacher email',
+      hint: 'Use the Employee ID / Email and password provided by the Admin.',
+    },
+    parent: {
+      label: 'Parent Email or Mobile Number',
+      placeholder: 'e.g. parent@example.com or mobile',
+      hint: 'Use the Email / Mobile and password created for you by the Admin.',
+    },
+    student: {
+      label: 'Student Roll Number or Email',
+      placeholder: 'e.g. CA-1001',
+      hint: 'Use your Roll Number and password created by the Admin.',
+    },
   };
 
   if (page === 'dashboard' && appUser) {
@@ -123,6 +180,7 @@ function SchoolAppInner() {
           if (appUser) {
             setPage('dashboard');
           } else {
+            clearAuthError();
             setLoginModalOpen(true);
           }
         }}
@@ -134,12 +192,14 @@ function SchoolAppInner() {
             settings={settings}
             notices={notices}
             classes={classes}
+            gallery={gallery}
             stats={stats}
             onNavigate={handleNavigate}
             onOpenLogin={() => {
               if (appUser) {
                 setPage('dashboard');
               } else {
+                clearAuthError();
                 setLoginModalOpen(true);
               }
             }}
@@ -149,7 +209,7 @@ function SchoolAppInner() {
         {page === 'results' && <ResultPortal settings={settings} />}
       </main>
 
-      {/* Portal Sign-In Modal */}
+      {/* Simple Role-Based Portal Login Modal (Admin / Teacher / Parent / Student) */}
       {loginModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
@@ -162,9 +222,7 @@ function SchoolAppInner() {
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-blue-700" />
-                <h2 className="font-display font-bold text-slate-900">
-                  Secure School Portal Sign-In
-                </h2>
+                <h2 className="font-display font-bold text-slate-900">School Portal Login</h2>
               </div>
               <button
                 type="button"
@@ -176,14 +234,41 @@ function SchoolAppInner() {
               </button>
             </div>
 
-            <div className="p-6 space-y-5">
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Sign in with your Google account to access your assigned{' '}
-                <strong className="text-slate-900">
-                  Admin, Teacher, Parent, or Student Dashboard
-                </strong>
-                . Role permissions are verified securely on the server.
-              </p>
+            <form onSubmit={handleCredentialSubmit} className="p-6 space-y-5">
+              {/* Role Selector */}
+              <div>
+                <p className="text-xs font-semibold text-slate-600 mb-2">Select Portal Role</p>
+                <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg">
+                  {(
+                    [
+                      { id: 'admin', label: 'Admin' },
+                      { id: 'teacher', label: 'Teacher' },
+                      { id: 'parent', label: 'Parent' },
+                      { id: 'student', label: 'Student' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleRoleSwitch(item.id)}
+                      className={`py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        loginRole === item.id
+                          ? 'bg-blue-700 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {adminSetupRequired && loginRole === 'admin' && (
+                <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
+                  First-time Admin Setup: Choose your Admin password below to initialize your
+                  account.
+                </div>
+              )}
 
               {authError && (
                 <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
@@ -191,26 +276,62 @@ function SchoolAppInner() {
                 </div>
               )}
 
-              <button
-                type="button"
-                disabled={signingIn || authLoading}
-                onClick={handleGoogleSignIn}
-                className="w-full py-3 px-4 flex items-center justify-center gap-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-60"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M21.35 11.1H12v2.9h5.35c-.23 1.45-1.66 4.25-5.35 4.25-3.22 0-5.85-2.67-5.85-5.95s2.63-5.95 5.85-5.95c1.83 0 3.06.78 3.76 1.45l2.57-2.48C16.68 3.78 14.55 2.8 12 2.8 6.92 2.8 2.8 6.92 2.8 12s4.12 9.2 9.2 9.2c5.31 0 8.83-3.73 8.83-8.98 0-.6-.06-1.06-.15-1.12z"
+              <div className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {identifierConfig[loginRole].label}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder={identifierConfig[loginRole].placeholder}
+                    className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
                   />
-                </svg>
-                {signingIn ? 'Signing in...' : 'Continue with Google'}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter password"
+                      className="w-full px-3.5 py-2.5 pr-10 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={signingIn || authLoading}
+                className="w-full py-3 px-4 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-60"
+              >
+                {signingIn
+                  ? 'Signing in...'
+                  : adminSetupRequired && loginRole === 'admin'
+                  ? 'Set Admin Password & Continue'
+                  : `Sign In as ${loginRole.charAt(0).toUpperCase() + loginRole.slice(1)}`}
               </button>
 
-              <div className="pt-4 border-t border-slate-100 text-xs text-slate-500 space-y-1">
-                <p>• Administrators get full management access plus Teacher/Parent/Student views.</p>
-                <p>• Teachers, Parents, and Students are matched by their school-registered email.</p>
-              </div>
-            </div>
+              <p className="text-xs text-slate-500 pt-2 border-t border-slate-100">
+                {identifierConfig[loginRole].hint}
+              </p>
+            </form>
           </div>
         </div>
       )}

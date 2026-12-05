@@ -3,17 +3,22 @@ import {
   Bell,
   BookOpen,
   Check,
+  ClipboardList,
   CreditCard,
   Download,
   FileCheck,
   Globe,
   GraduationCap,
+  Image as ImageIcon,
+  KeyRound,
   LayoutDashboard,
   MessageSquare,
   Plus,
+  Save,
   Send,
   Shield,
   Trash2,
+  Upload,
   UserCheck,
   Users,
   X,
@@ -24,6 +29,7 @@ import type {
   ClassItem,
   ExamItem,
   FeeRecordItem,
+  GalleryPhotoItem,
   NoticeItem,
   NotificationLogItem,
   ParentItem,
@@ -31,21 +37,25 @@ import type {
   StudentItem,
   SubjectItem,
   TeacherItem,
+  UserRole,
 } from '../../types';
 import { apiFetch, formatCurrency, formatDate } from '../../lib/api';
 import { downloadFeeReceiptPdf } from '../../lib/pdf';
+import { MediaImage } from '../MediaImage';
 import { PaymentModal } from '../PaymentModal';
 
 type AdminTab =
   | 'overview'
   | 'admissions'
+  | 'results'
+  | 'gallery'
+  | 'notices'
   | 'students'
   | 'teachers'
   | 'parents'
   | 'classes'
   | 'exams'
   | 'fees'
-  | 'notices'
   | 'website'
   | 'users';
 
@@ -66,6 +76,15 @@ interface AdminOverviewData {
   };
   recentAdmissions: AdmissionItem[];
   recentLogs: NotificationLogItem[];
+}
+
+interface PasswordTarget {
+  role: UserRole;
+  linkedEntityId: number | null;
+  username: string;
+  email: string;
+  name: string;
+  phone: string;
 }
 
 interface AdminDashboardProps {
@@ -89,12 +108,37 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
   const [admissions, setAdmissions] = useState<AdmissionItem[]>([]);
   const [fees, setFees] = useState<FeeRecordItem[]>([]);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [gallery, setGallery] = useState<GalleryPhotoItem[]>([]);
   const [usersList, setUsersList] = useState<AppUser[]>([]);
   const [payingFee, setPayingFee] = useState<FeeRecordItem | null>(null);
+
+  // Set/Reset Password Modal
+  const [passwordTarget, setPasswordTarget] = useState<PasswordTarget | null>(null);
+  const [passwordDraft, setPasswordDraft] = useState('');
+  const [usernameDraft, setUsernameDraft] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
 
   // Filters
   const [studentSearch, setStudentSearch] = useState('');
   const [feeFilter, setFeeFilter] = useState<'all' | 'paid' | 'pending' | 'overdue'>('all');
+  const [admissionRemarks, setAdmissionRemarks] = useState<Record<number, string>>({});
+
+  // Results Upload State (Admin direct upload)
+  const [resClassId, setResClassId] = useState<number>(0);
+  const [resExamId, setResExamId] = useState<number>(0);
+  const [resSubjectId, setResSubjectId] = useState<number>(0);
+  const [resMarksMap, setResMarksMap] = useState<Record<number, number>>({});
+  const [savingMarks, setSavingMarks] = useState(false);
+
+  // Gallery Upload State
+  const [galleryForm, setGalleryForm] = useState({
+    title: '',
+    caption: '',
+    category: 'Campus' as 'Campus' | 'Events' | 'Sports' | 'Academics',
+    imageData: '',
+    fileName: '',
+  });
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   // Forms
   const [newStudent, setNewStudent] = useState({
@@ -109,6 +153,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
     email: '',
     phone: '',
     address: '',
+    portalPassword: '',
   });
 
   const [newTeacher, setNewTeacher] = useState({
@@ -119,6 +164,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
     qualification: 'M.Sc., B.Ed.',
     specialization: 'Mathematics',
     assignedClassId: '',
+    portalPassword: '',
   });
 
   const [newParent, setNewParent] = useState({
@@ -128,6 +174,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
     whatsappNumber: '',
     occupation: '',
     address: '',
+    portalPassword: '',
   });
 
   const [newClass, setNewClass] = useState({
@@ -183,14 +230,14 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 4000);
+    setTimeout(() => setToast(null), 4500);
   };
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [ov, st, tc, pr, cl, sb, ex, ad, fe, nt, us] = await Promise.all([
+      const [ov, st, tc, pr, cl, sb, ex, ad, fe, nt, gl, us] = await Promise.all([
         apiFetch<AdminOverviewData>('/api/admin/overview', { requireAuth: true }),
         apiFetch<{ students: StudentItem[] }>('/api/admin/students', { requireAuth: true }),
         apiFetch<{ teachers: TeacherItem[] }>('/api/admin/teachers', { requireAuth: true }),
@@ -201,6 +248,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
         apiFetch<{ admissions: AdmissionItem[] }>('/api/admin/admissions', { requireAuth: true }),
         apiFetch<{ fees: FeeRecordItem[] }>('/api/admin/fees', { requireAuth: true }),
         apiFetch<{ notices: NoticeItem[] }>('/api/admin/notices', { requireAuth: true }),
+        apiFetch<{ gallery: GalleryPhotoItem[] }>('/api/admin/gallery', { requireAuth: true }),
         apiFetch<{ users: AppUser[] }>('/api/admin/users', { requireAuth: true }),
       ]);
       setOverview(ov);
@@ -213,6 +261,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
       setAdmissions(ad.admissions);
       setFees(fe.fees);
       setNotices(nt.notices);
+      setGallery(gl.gallery);
       setUsersList(us.users);
 
       if (cl.classes.length > 0) {
@@ -221,6 +270,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
         setNewSubject((p) => (p.classId ? p : { ...p, classId: firstId }));
         setNewExam((p) => (p.classId ? p : { ...p, classId: firstId }));
         setNewFee((p) => (p.classId ? p : { ...p, classId: firstId }));
+        setResClassId((prev) => prev || cl.classes[0].id);
       }
       if (st.students.length > 0) {
         setNewFee((p) => (p.studentId ? p : { ...p, studentId: String(st.students[0].id) }));
@@ -236,8 +286,170 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
     loadAll();
   }, [loadAll]);
 
+  // Results tab dependent selectors
+  const resClassStudents = students.filter((s) => s.classId === resClassId);
+  const resClassSubjects = subjects.filter((s) => s.classId === resClassId);
+  const resClassExams = exams.filter((e) => e.classId === resClassId);
+
+  useEffect(() => {
+    if (resClassExams.length > 0 && !resClassExams.some((e) => e.id === resExamId)) {
+      setResExamId(resClassExams[0].id);
+    }
+    if (resClassSubjects.length > 0 && !resClassSubjects.some((s) => s.id === resSubjectId)) {
+      setResSubjectId(resClassSubjects[0].id);
+    }
+  }, [resClassExams, resClassSubjects, resExamId, resSubjectId]);
+
+  useEffect(() => {
+    if (tab !== 'results' || !resExamId || !resSubjectId) return;
+    let active = true;
+    apiFetch<{ marks: Array<{ studentId: number; subjectId: number; marksObtained: number }> }>(
+      `/api/marks?examId=${resExamId}`,
+      { requireAuth: true }
+    )
+      .then((res) => {
+        if (!active) return;
+        const nextMap: Record<number, number> = {};
+        for (const row of res.marks) {
+          if (row.subjectId === resSubjectId) {
+            nextMap[row.studentId] = row.marksObtained;
+          }
+        }
+        setResMarksMap(nextMap);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [tab, resExamId, resSubjectId]);
+
+  const openPasswordModal = (target: PasswordTarget) => {
+    setPasswordTarget(target);
+    setUsernameDraft(target.username);
+    setPasswordDraft('');
+  };
+
+  const handleSaveCredential = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!passwordTarget || !passwordDraft.trim()) return;
+    setSavingPassword(true);
+    setError(null);
+    try {
+      await apiFetch('/api/admin/credentials', {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify({
+          role: passwordTarget.role,
+          linkedEntityId: passwordTarget.linkedEntityId,
+          username: usernameDraft.trim() || passwordTarget.username,
+          email: passwordTarget.email,
+          name: passwordTarget.name,
+          phone: passwordTarget.phone,
+          password: passwordDraft,
+        }),
+      });
+      showToast(
+        `Portal login password saved for ${passwordTarget.name} (${passwordTarget.role.toUpperCase()} · ID: ${usernameDraft.trim() || passwordTarget.username}).`
+      );
+      setPasswordTarget(null);
+      setPasswordDraft('');
+      loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save password');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleSaveResults = async () => {
+    if (!resExamId || !resSubjectId || resClassStudents.length === 0) return;
+    setSavingMarks(true);
+    setError(null);
+    try {
+      const subObj = resClassSubjects.find((s) => s.id === resSubjectId);
+      const maxMarks = subObj?.maxMarks ?? 100;
+      const entries = resClassStudents.map((stu) => ({
+        studentId: stu.id,
+        subjectId: resSubjectId,
+        marksObtained: Number(resMarksMap[stu.id] ?? 0),
+        maxMarks,
+      }));
+      const res = await apiFetch<{ saved: number }>('/api/marks/save', {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify({ examId: resExamId, entries }),
+      });
+      showToast(`Uploaded & published marks for ${res.saved} students. Report cards updated live.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload marks');
+    } finally {
+      setSavingMarks(false);
+    }
+  };
+
+  const handleGalleryFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setError('Please select a JPEG, PNG, or WebP image file.');
+      return;
+    }
+    if (file.size > 900_000) {
+      setError('Photo must be under 900 KB for fast website loading.');
+      return;
+    }
+    setError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setGalleryForm((prev) => ({
+          ...prev,
+          imageData: reader.result as string,
+          fileName: file.name,
+        }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleUploadGalleryPhoto = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!galleryForm.imageData) {
+      setError('Please select an image file to upload.');
+      return;
+    }
+    setUploadingPhoto(true);
+    setError(null);
+    try {
+      await apiFetch('/api/admin/gallery', {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify({
+          title: galleryForm.title,
+          caption: galleryForm.caption,
+          category: galleryForm.category,
+          imageData: galleryForm.imageData,
+        }),
+      });
+      setGalleryForm({
+        title: '',
+        caption: '',
+        category: 'Campus',
+        imageData: '',
+        fileName: '',
+      });
+      showToast('Photo uploaded to website gallery.');
+      loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload gallery photo');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const handleReviewAdmission = async (id: number, status: 'approved' | 'rejected') => {
     try {
+      const customRemarks = admissionRemarks[id]?.trim();
       const res = await apiFetch<{ enrolledStudent?: { rollNumber: string } | null }>(
         `/api/admin/admissions/${id}`,
         {
@@ -246,17 +458,18 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
           body: JSON.stringify({
             status,
             adminRemarks:
-              status === 'approved'
-                ? 'Application verified and approved for enrollment.'
-                : 'Seat unavailable for selected session.',
+              customRemarks ||
+              (status === 'approved'
+                ? 'Application verified and accepted for enrollment.'
+                : 'Seat unavailable for selected session.'),
             enrollStudent: status === 'approved',
           }),
         }
       );
       showToast(
         status === 'approved'
-          ? `Admission approved${res.enrolledStudent ? ` · Enrolled as ${res.enrolledStudent.rollNumber}` : ''} & WhatsApp sent.`
-          : 'Admission rejected & parent notified via WhatsApp.'
+          ? `Admission accepted${res.enrolledStudent ? ` · Enrolled as ${res.enrolledStudent.rollNumber}` : ''} & WhatsApp sent.`
+          : 'Admission rejected & applicant notified via WhatsApp.'
       );
       loadAll();
     } catch (err) {
@@ -288,8 +501,9 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
         email: '',
         phone: '',
         address: '',
+        portalPassword: '',
       });
-      showToast('Student added to database.');
+      showToast('Student added successfully.');
       loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add student');
@@ -315,6 +529,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
         qualification: 'M.Sc., B.Ed.',
         specialization: 'Mathematics',
         assignedClassId: '',
+        portalPassword: '',
       });
       showToast('Teacher added successfully.');
       loadAll();
@@ -331,7 +546,15 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
         requireAuth: true,
         body: JSON.stringify(newParent),
       });
-      setNewParent({ name: '', email: '', phone: '', whatsappNumber: '', occupation: '', address: '' });
+      setNewParent({
+        name: '',
+        email: '',
+        phone: '',
+        whatsappNumber: '',
+        occupation: '',
+        address: '',
+        portalPassword: '',
+      });
       showToast('Parent profile created.');
       loadAll();
     } catch (err) {
@@ -347,7 +570,14 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
         requireAuth: true,
         body: JSON.stringify(newClass),
       });
-      setNewClass({ name: '', gradeLevel: '7', section: 'A', monthlyFee: '4200', annualFee: '48000', roomNumber: 'A-105' });
+      setNewClass({
+        name: '',
+        gradeLevel: '7',
+        section: 'A',
+        monthlyFee: '4200',
+        annualFee: '48000',
+        roomNumber: 'A-105',
+      });
       showToast('Class added.');
       loadAll();
     } catch (err) {
@@ -483,20 +713,6 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
     }
   };
 
-  const handleUpdateUserRole = async (userId: number, role: string) => {
-    try {
-      await apiFetch(`/api/admin/users/${userId}/role`, {
-        method: 'PATCH',
-        requireAuth: true,
-        body: JSON.stringify({ role }),
-      });
-      showToast('User role updated.');
-      loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not change role');
-    }
-  };
-
   const handleDelete = async (endpoint: string, label: string) => {
     try {
       await apiFetch(endpoint, { method: 'DELETE', requireAuth: true });
@@ -507,18 +723,22 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
     }
   };
 
-  const navItems: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard }> = [
+  const pendingAdmissionCount = admissions.filter((a) => a.status === 'pending').length;
+
+  const navItems: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard; count?: number }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'admissions', label: 'Admissions', icon: FileCheck },
+    { id: 'admissions', label: 'Admissions', icon: FileCheck, count: pendingAdmissionCount },
+    { id: 'results', label: 'Upload Results', icon: ClipboardList },
+    { id: 'notices', label: 'Notices & Holidays', icon: Bell },
+    { id: 'gallery', label: 'Photo Gallery', icon: ImageIcon },
     { id: 'students', label: 'Students', icon: GraduationCap },
     { id: 'teachers', label: 'Teachers', icon: UserCheck },
     { id: 'parents', label: 'Parents', icon: Users },
+    { id: 'fees', label: 'Fees & Receipts', icon: CreditCard },
     { id: 'classes', label: 'Classes & Subjects', icon: BookOpen },
     { id: 'exams', label: 'Exams', icon: FileCheck },
-    { id: 'fees', label: 'Fees & Receipts', icon: CreditCard },
-    { id: 'notices', label: 'Notices & Holidays', icon: Bell },
     { id: 'website', label: 'Website Content', icon: Globe },
-    { id: 'users', label: 'Users & Roles', icon: Shield },
+    { id: 'users', label: 'Logins & Passwords', icon: Shield },
   ];
 
   const filteredStudents = students.filter(
@@ -528,8 +748,15 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
       (s.className || '').toLowerCase().includes(studentSearch.toLowerCase())
   );
 
-  const filteredFees =
-    feeFilter === 'all' ? fees : fees.filter((f) => f.status === feeFilter);
+  const filteredFees = feeFilter === 'all' ? fees : fees.filter((f) => f.status === feeFilter);
+
+  const hasCredential = (role: UserRole, entityId: number, email?: string) =>
+    usersList.some(
+      (u) =>
+        u.role === role &&
+        u.hasPassword &&
+        (u.linkedEntityId === entityId || (email && u.email.toLowerCase() === email.toLowerCase()))
+    );
 
   return (
     <div className="flex flex-col lg:flex-row min-h-[calc(100vh-4rem)]">
@@ -545,14 +772,19 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex items-center justify-between gap-2 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-blue-50 text-blue-800'
                     : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                {item.label}
+                <span className="flex items-center gap-2.5">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {item.label}
+                </span>
+                {item.count ? (
+                  <span className="font-mono text-xs font-bold text-amber-700">{item.count}</span>
+                ) : null}
               </button>
             );
           })}
@@ -561,6 +793,28 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
 
       {/* Main Content */}
       <div className="flex-1 bg-slate-50 p-5 sm:p-8 overflow-x-hidden">
+        {/* Pending Admission Notification Banner */}
+        {pendingAdmissionCount > 0 && tab !== 'admissions' && (
+          <div className="mb-5 p-4 bg-blue-50 border border-blue-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-blue-900">
+                New Admission Notification · {pendingAdmissionCount} pending application
+                {pendingAdmissionCount > 1 ? 's' : ''}
+              </p>
+              <p className="text-xs text-blue-700 mt-0.5">
+                Review submitted online admission forms to accept & enroll or reject applicants.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('admissions')}
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap self-start sm:self-auto"
+            >
+              Review Admissions
+            </button>
+          </div>
+        )}
+
         {toast && (
           <div className="mb-5 p-3.5 bg-emerald-50 border border-emerald-200 rounded-lg text-sm font-medium text-emerald-800 flex items-center justify-between">
             <span>{toast}</span>
@@ -589,13 +843,45 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
             {/* OVERVIEW */}
             {tab === 'overview' && overview && (
               <div className="space-y-8">
-                <div>
-                  <h1 className="font-display text-2xl font-bold text-slate-900">
-                    School Administration Overview
-                  </h1>
-                  <p className="text-sm text-slate-600 mt-0.5">
-                    Live institutional metrics for Academic Session {settings.academicYear}
-                  </p>
+                <div className="flex flex-wrap items-end justify-between gap-4">
+                  <div>
+                    <h1 className="font-display text-2xl font-bold text-slate-900">
+                      School Administration Overview
+                    </h1>
+                    <p className="text-sm text-slate-600 mt-0.5">
+                      Live metrics & quick upload actions for Session {settings.academicYear}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTab('results')}
+                      className="px-3.5 py-2 text-xs font-semibold text-blue-700 bg-white border border-slate-200 hover:bg-blue-50 rounded-lg"
+                    >
+                      Upload Results
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('notices')}
+                      className="px-3.5 py-2 text-xs font-semibold text-blue-700 bg-white border border-slate-200 hover:bg-blue-50 rounded-lg"
+                    >
+                      Post Notice
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('gallery')}
+                      className="px-3.5 py-2 text-xs font-semibold text-blue-700 bg-white border border-slate-200 hover:bg-blue-50 rounded-lg"
+                    >
+                      Upload Gallery Photo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('users')}
+                      className="px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
+                    >
+                      Create Login Passwords
+                    </button>
+                  </div>
                 </div>
 
                 {/* 6 Core KPI Cards */}
@@ -620,7 +906,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                       {overview.metrics.totalAdmissions}
                     </p>
                     <p className="text-xs text-amber-700 font-medium mt-1">
-                      {overview.metrics.pendingAdmissions} pending review
+                      {overview.metrics.pendingAdmissions} pending approval
                     </p>
                   </div>
                   <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -654,7 +940,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                   <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                     <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
                       <h2 className="font-display font-semibold text-slate-900 text-sm">
-                        Recent Admission Applications
+                        Admission Notifications & Applications
                       </h2>
                       <button
                         type="button"
@@ -681,7 +967,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                                 onClick={() => handleReviewAdmission(adm.id, 'approved')}
                                 className="px-2.5 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-md"
                               >
-                                Approve
+                                Accept
                               </button>
                               <button
                                 type="button"
@@ -741,83 +1027,402 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
             {/* ADMISSIONS MANAGEMENT */}
             {tab === 'admissions' && (
               <div className="space-y-6">
-                <h1 className="font-display text-2xl font-bold text-slate-900">
-                  Online Admission Applications
-                </h1>
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-slate-900">
+                    Online Admission Applications & Notifications
+                  </h1>
+                  <p className="text-sm text-slate-600 mt-0.5">
+                    Accepting an application automatically enrolls the student, creates the parent
+                    profile, issues the initial fee invoice, and sends WhatsApp confirmation.
+                  </p>
+                </div>
+
+                <div className="space-y-4">
+                  {admissions.length === 0 ? (
+                    <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+                      No online admission applications submitted yet.
+                    </div>
+                  ) : (
+                    admissions.map((adm) => {
+                      let docs: string[] = [];
+                      try {
+                        docs = JSON.parse(adm.documentsSummary || '[]');
+                      } catch {
+                        docs = [];
+                      }
+                      return (
+                        <div
+                          key={adm.id}
+                          className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+                        >
+                          <div className="flex items-start gap-4">
+                            {adm.photoData ? (
+                              <img
+                                src={adm.photoData}
+                                alt={adm.studentName}
+                                className="w-16 h-16 rounded-lg object-cover border border-slate-200 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-16 h-16 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center font-display font-bold text-blue-700 text-lg shrink-0">
+                                {adm.studentName.charAt(0)}
+                              </div>
+                            )}
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                                <span className="font-mono font-semibold text-blue-700">
+                                  {adm.applicationNumber}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-semibold text-slate-800">
+                                  {adm.applyingClass}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>Submitted {formatDate(adm.createdAt)}</span>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={`font-semibold capitalize ${
+                                    adm.status === 'approved'
+                                      ? 'text-emerald-700'
+                                      : adm.status === 'rejected'
+                                      ? 'text-red-700'
+                                      : 'text-amber-700'
+                                  }`}
+                                >
+                                  {adm.status}
+                                </span>
+                              </div>
+                              <h3 className="font-display font-bold text-slate-900">
+                                {adm.studentName}
+                              </h3>
+                              <p className="text-xs text-slate-600">
+                                Father: {adm.fatherName} · Mother: {adm.motherName} · DOB: {adm.dob}
+                              </p>
+                              <p className="text-xs text-slate-600">
+                                Mobile: <span className="font-mono">{adm.mobile}</span>
+                                {adm.email ? ` · ${adm.email}` : ''} · {adm.address}
+                              </p>
+                              {docs.length > 0 && (
+                                <p className="text-xs text-slate-500">
+                                  Documents attached: {docs.join(', ')}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {adm.status === 'pending' ? (
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 lg:w-96 shrink-0">
+                              <input
+                                type="text"
+                                value={admissionRemarks[adm.id] || ''}
+                                onChange={(e) =>
+                                  setAdmissionRemarks((p) => ({ ...p, [adm.id]: e.target.value }))
+                                }
+                                placeholder="Optional remarks..."
+                                className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleReviewAdmission(adm.id, 'approved')}
+                                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg whitespace-nowrap"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                Accept & Enroll
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleReviewAdmission(adm.id, 'rejected')}
+                                className="px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg whitespace-nowrap"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="text-xs text-slate-500 lg:text-right">
+                              <p className="font-semibold text-slate-700 capitalize">
+                                Decision: {adm.status}
+                              </p>
+                              {adm.adminRemarks && <p className="mt-0.5">{adm.adminRemarks}</p>}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* UPLOAD RESULTS (DIRECTLY FROM ADMIN) */}
+            {tab === 'results' && (
+              <div className="space-y-6">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-slate-900">
+                    Upload & Publish Examination Results
+                  </h1>
+                  <p className="text-sm text-slate-600 mt-0.5">
+                    Select Class, Exam, and Subject to upload marks. Grades, totals, percentages,
+                    and downloadable PDF report cards update immediately.
+                  </p>
+                </div>
+
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="p-5 border-b border-slate-200 flex flex-wrap items-end justify-between gap-4">
+                    <div className="flex flex-wrap gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Class
+                        </label>
+                        <select
+                          value={resClassId}
+                          onChange={(e) => setResClassId(Number(e.target.value))}
+                          className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                        >
+                          {classes.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Examination
+                        </label>
+                        <select
+                          value={resExamId}
+                          onChange={(e) => setResExamId(Number(e.target.value))}
+                          className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                        >
+                          {resClassExams.length === 0 ? (
+                            <option value={0}>Create an Exam first in Exams tab</option>
+                          ) : (
+                            resClassExams.map((ex) => (
+                              <option key={ex.id} value={ex.id}>
+                                {ex.name} ({ex.term})
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Subject
+                        </label>
+                        <select
+                          value={resSubjectId}
+                          onChange={(e) => setResSubjectId(Number(e.target.value))}
+                          className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                        >
+                          {resClassSubjects.map((sub) => (
+                            <option key={sub.id} value={sub.id}>
+                              {sub.name} (Max {sub.maxMarks})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={savingMarks || !resExamId || !resSubjectId || resClassStudents.length === 0}
+                      onClick={handleSaveResults}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-60"
+                    >
+                      <Save className="w-4 h-4" />
+                      {savingMarks ? 'Publishing...' : 'Upload & Publish Marks'}
+                    </button>
+                  </div>
+
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                          <th className="py-3 px-4">Application No.</th>
-                          <th className="py-3 px-4">Student & Parents</th>
-                          <th className="py-3 px-4">Class & DOB</th>
-                          <th className="py-3 px-4">Contact</th>
-                          <th className="py-3 px-4">Status</th>
-                          <th className="py-3 px-4 text-right">Actions</th>
+                          <th className="py-3 px-5">Roll No.</th>
+                          <th className="py-3 px-5">Student Name</th>
+                          <th className="py-3 px-5 text-right">Marks Obtained</th>
+                          <th className="py-3 px-5 text-center">Grade</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {admissions.map((adm) => (
-                          <tr key={adm.id}>
-                            <td className="py-3.5 px-4 font-mono text-xs font-semibold text-blue-700">
-                              {adm.applicationNumber}
-                            </td>
-                            <td className="py-3.5 px-4">
-                              <p className="font-semibold text-slate-900">{adm.studentName}</p>
-                              <p className="text-xs text-slate-500">
-                                F: {adm.fatherName} · M: {adm.motherName}
-                              </p>
-                            </td>
-                            <td className="py-3.5 px-4 text-xs text-slate-700">
-                              <p className="font-medium">{adm.applyingClass}</p>
-                              <p className="text-slate-500">DOB: {adm.dob}</p>
-                            </td>
-                            <td className="py-3.5 px-4 text-xs">
-                              <p className="font-mono text-slate-900">{adm.mobile}</p>
-                              <p className="text-slate-500 truncate max-w-[180px]">{adm.address}</p>
-                            </td>
-                            <td className="py-3.5 px-4 text-xs font-semibold capitalize">
-                              <span
-                                className={
-                                  adm.status === 'approved'
-                                    ? 'text-emerald-700'
-                                    : adm.status === 'rejected'
-                                    ? 'text-red-700'
-                                    : 'text-amber-700'
-                                }
-                              >
-                                {adm.status}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                              {adm.status === 'pending' ? (
-                                <div className="inline-flex gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleReviewAdmission(adm.id, 'approved')}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-md"
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    Approve & Enroll
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleReviewAdmission(adm.id, 'rejected')}
-                                    className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-md"
-                                  >
-                                    Reject
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className="text-xs text-slate-400">Reviewed</span>
-                              )}
+                        {resClassStudents.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="py-8 text-center text-slate-500 text-sm">
+                              No students enrolled in this class yet.
                             </td>
                           </tr>
-                        ))}
+                        ) : (
+                          resClassStudents.map((stu) => {
+                            const score = resMarksMap[stu.id] ?? 0;
+                            const max =
+                              resClassSubjects.find((s) => s.id === resSubjectId)?.maxMarks ?? 100;
+                            const pct = (score / max) * 100;
+                            const grade =
+                              pct >= 90
+                                ? 'A+'
+                                : pct >= 80
+                                ? 'A'
+                                : pct >= 70
+                                ? 'B+'
+                                : pct >= 60
+                                ? 'B'
+                                : pct >= 50
+                                ? 'C'
+                                : pct >= 35
+                                ? 'D'
+                                : 'F';
+                            return (
+                              <tr key={stu.id}>
+                                <td className="py-3 px-5 font-mono text-xs font-semibold text-blue-700">
+                                  {stu.rollNumber}
+                                </td>
+                                <td className="py-3 px-5 font-medium text-slate-900">{stu.name}</td>
+                                <td className="py-3 px-5 text-right">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={max}
+                                    value={resMarksMap[stu.id] ?? ''}
+                                    onChange={(e) =>
+                                      setResMarksMap((prev) => ({
+                                        ...prev,
+                                        [stu.id]: Number(e.target.value),
+                                      }))
+                                    }
+                                    className="w-24 px-3 py-1.5 text-right font-mono text-sm border border-slate-300 rounded-md"
+                                  />
+                                  <span className="text-xs text-slate-400 ml-1.5">/ {max}</span>
+                                </td>
+                                <td className="py-3 px-5 text-center font-mono font-bold text-blue-700">
+                                  {grade}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
                       </tbody>
                     </table>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* PHOTO GALLERY MANAGEMENT */}
+            {tab === 'gallery' && (
+              <div className="space-y-6">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-slate-900">
+                    Manage Campus Photo Gallery
+                  </h1>
+                  <p className="text-sm text-slate-600 mt-0.5">
+                    Upload school event, sports, classroom, or campus photos directly to the public
+                    website gallery.
+                  </p>
+                </div>
+
+                <form
+                  onSubmit={handleUploadGalleryPhoto}
+                  className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <input
+                      required
+                      placeholder="Photo Title (e.g. Annual Sports Day 2026)"
+                      value={galleryForm.title}
+                      onChange={(e) => setGalleryForm((p) => ({ ...p, title: e.target.value }))}
+                      className="px-3.5 py-2 text-sm border border-slate-300 rounded-lg md:col-span-2"
+                    />
+                    <select
+                      value={galleryForm.category}
+                      onChange={(e) =>
+                        setGalleryForm((p) => ({
+                          ...p,
+                          category: e.target.value as 'Campus' | 'Events' | 'Sports' | 'Academics',
+                        }))
+                      }
+                      className="px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                    >
+                      <option value="Campus">Campus</option>
+                      <option value="Events">Events</option>
+                      <option value="Sports">Sports</option>
+                      <option value="Academics">Academics</option>
+                    </select>
+                  </div>
+
+                  <input
+                    placeholder="Short caption describing the photograph..."
+                    value={galleryForm.caption}
+                    onChange={(e) => setGalleryForm((p) => ({ ...p, caption: e.target.value }))}
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <label className="flex items-center gap-3 px-4 py-3 border border-dashed border-slate-300 rounded-lg cursor-pointer hover:border-blue-600 hover:bg-blue-50/40">
+                      {galleryForm.imageData ? (
+                        <img
+                          src={galleryForm.imageData}
+                          alt="Preview"
+                          className="w-12 h-9 object-cover rounded border border-slate-200"
+                        />
+                      ) : (
+                        <Upload className="w-5 h-5 text-blue-700" />
+                      )}
+                      <span className="text-xs font-medium text-slate-700">
+                        {galleryForm.fileName || 'Select JPEG / PNG / WebP image (max 900 KB)'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleGalleryFileChange}
+                        className="hidden"
+                      />
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={uploadingPhoto || !galleryForm.imageData}
+                      className="px-5 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {uploadingPhoto ? 'Uploading...' : 'Upload to Gallery'}
+                    </button>
+                  </div>
+                </form>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {gallery.map((item) => (
+                    <div
+                      key={item.id}
+                      className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+                    >
+                      <div className="aspect-[4/3] overflow-hidden">
+                        <MediaImage
+                          src={item.imageData}
+                          alt={item.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="p-4 flex items-start justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-semibold text-blue-700">{item.category}</p>
+                          <p className="font-display font-semibold text-sm text-slate-900 mt-0.5">
+                            {item.title}
+                          </p>
+                          {item.caption && (
+                            <p className="text-xs text-slate-500 mt-1 line-clamp-2">
+                              {item.caption}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(`/api/admin/gallery/${item.id}`, item.title)}
+                          className="p-1.5 text-slate-400 hover:text-red-600 shrink-0"
+                          aria-label={`Delete ${item.title}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -826,7 +1431,9 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
             {tab === 'students' && (
               <div className="space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <h1 className="font-display text-2xl font-bold text-slate-900">Manage Students</h1>
+                  <h1 className="font-display text-2xl font-bold text-slate-900">
+                    Manage Students & Student Passwords
+                  </h1>
                   <input
                     type="text"
                     value={studentSearch}
@@ -900,9 +1507,12 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                     ))}
                   </select>
                   <input
-                    placeholder="Student Login Email (Optional)"
-                    value={newStudent.email}
-                    onChange={(e) => setNewStudent((p) => ({ ...p, email: e.target.value }))}
+                    type="password"
+                    placeholder="Set Student Password (Optional)"
+                    value={newStudent.portalPassword}
+                    onChange={(e) =>
+                      setNewStudent((p) => ({ ...p, portalPassword: e.target.value }))
+                    }
                     className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                   <button
@@ -922,40 +1532,70 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                           <th className="py-3 px-4">Roll No.</th>
                           <th className="py-3 px-4">Student</th>
                           <th className="py-3 px-4">Class</th>
-                          <th className="py-3 px-4">Parents</th>
-                          <th className="py-3 px-4">Contact</th>
-                          <th className="py-3 px-4 text-right">Remove</th>
+                          <th className="py-3 px-4">Portal Login</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {filteredStudents.map((s) => (
-                          <tr key={s.id}>
-                            <td className="py-3 px-4 font-mono text-xs font-semibold text-blue-700">
-                              {s.rollNumber}
-                            </td>
-                            <td className="py-3 px-4">
-                              <p className="font-semibold text-slate-900">{s.name}</p>
-                              <p className="text-xs text-slate-500">DOB: {s.dob}</p>
-                            </td>
-                            <td className="py-3 px-4 text-slate-700">{s.className || '—'}</td>
-                            <td className="py-3 px-4 text-xs text-slate-600">
-                              {s.fatherName} / {s.motherName}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                              {s.parentPhone || s.phone || '—'}
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(`/api/admin/students/${s.id}`, s.name)}
-                                className="p-1.5 text-slate-400 hover:text-red-600"
-                                aria-label={`Delete ${s.name}`}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        {filteredStudents.map((s) => {
+                          const hasPass = hasCredential('student', s.id, s.email);
+                          return (
+                            <tr key={s.id}>
+                              <td className="py-3 px-4 font-mono text-xs font-semibold text-blue-700">
+                                {s.rollNumber}
+                              </td>
+                              <td className="py-3 px-4">
+                                <p className="font-semibold text-slate-900">{s.name}</p>
+                                <p className="text-xs text-slate-500">
+                                  F: {s.fatherName} · DOB: {s.dob}
+                                </p>
+                              </td>
+                              <td className="py-3 px-4 text-slate-700">{s.className || '—'}</td>
+                              <td className="py-3 px-4 text-xs">
+                                <span
+                                  className={
+                                    hasPass
+                                      ? 'text-emerald-700 font-semibold'
+                                      : 'text-slate-400'
+                                  }
+                                >
+                                  {hasPass ? 'Password Active' : 'No Password Set'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openPasswordModal({
+                                        role: 'student',
+                                        linkedEntityId: s.id,
+                                        username: s.rollNumber,
+                                        email:
+                                          s.email ||
+                                          `${s.rollNumber.toLowerCase()}@student.crestview.edu.in`,
+                                        name: s.name,
+                                        phone: s.phone || s.parentPhone || '',
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                                  >
+                                    <KeyRound className="w-3.5 h-3.5" />
+                                    {hasPass ? 'Reset Password' : 'Create Password'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(`/api/admin/students/${s.id}`, s.name)}
+                                    className="p-1.5 text-slate-400 hover:text-red-600"
+                                    aria-label={`Delete ${s.name}`}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -966,7 +1606,9 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
             {/* TEACHERS MANAGEMENT */}
             {tab === 'teachers' && (
               <div className="space-y-6">
-                <h1 className="font-display text-2xl font-bold text-slate-900">Manage Teachers</h1>
+                <h1 className="font-display text-2xl font-bold text-slate-900">
+                  Manage Teachers & Teacher Passwords
+                </h1>
 
                 <form
                   onSubmit={handleAddTeacher}
@@ -989,7 +1631,7 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                   <input
                     required
                     type="email"
-                    placeholder="Google Sign-In Email"
+                    placeholder="Teacher Email"
                     value={newTeacher.email}
                     onChange={(e) => setNewTeacher((p) => ({ ...p, email: e.target.value }))}
                     className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
@@ -1004,13 +1646,9 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                   <input
                     placeholder="Specialization"
                     value={newTeacher.specialization}
-                    onChange={(e) => setNewTeacher((p) => ({ ...p, specialization: e.target.value }))}
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                  <input
-                    placeholder="Qualification"
-                    value={newTeacher.qualification}
-                    onChange={(e) => setNewTeacher((p) => ({ ...p, qualification: e.target.value }))}
+                    onChange={(e) =>
+                      setNewTeacher((p) => ({ ...p, specialization: e.target.value }))
+                    }
                     className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                   <select
@@ -1027,6 +1665,15 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                       </option>
                     ))}
                   </select>
+                  <input
+                    type="password"
+                    placeholder="Set Teacher Password"
+                    value={newTeacher.portalPassword}
+                    onChange={(e) =>
+                      setNewTeacher((p) => ({ ...p, portalPassword: e.target.value }))
+                    }
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
                   <button
                     type="submit"
                     className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
@@ -1043,41 +1690,68 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                         <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                           <th className="py-3 px-4">Emp ID</th>
                           <th className="py-3 px-4">Teacher</th>
-                          <th className="py-3 px-4">Specialization</th>
                           <th className="py-3 px-4">Assigned Class</th>
-                          <th className="py-3 px-4">Contact</th>
-                          <th className="py-3 px-4 text-right">Remove</th>
+                          <th className="py-3 px-4">Portal Login</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {teachers.map((t) => (
-                          <tr key={t.id}>
-                            <td className="py-3 px-4 font-mono text-xs text-blue-700 font-semibold">
-                              {t.employeeId}
-                            </td>
-                            <td className="py-3 px-4">
-                              <p className="font-semibold text-slate-900">{t.name}</p>
-                              <p className="text-xs text-slate-500">{t.qualification}</p>
-                            </td>
-                            <td className="py-3 px-4 text-slate-700">{t.specialization}</td>
-                            <td className="py-3 px-4 text-slate-700">
-                              {t.assignedClassName || 'All Classes'}
-                            </td>
-                            <td className="py-3 px-4 text-xs text-slate-600">
-                              <p>{t.email}</p>
-                              <p className="font-mono">{t.phone}</p>
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(`/api/admin/teachers/${t.id}`, t.name)}
-                                className="p-1.5 text-slate-400 hover:text-red-600"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        {teachers.map((t) => {
+                          const hasPass = hasCredential('teacher', t.id, t.email);
+                          return (
+                            <tr key={t.id}>
+                              <td className="py-3 px-4 font-mono text-xs text-blue-700 font-semibold">
+                                {t.employeeId}
+                              </td>
+                              <td className="py-3 px-4">
+                                <p className="font-semibold text-slate-900">{t.name}</p>
+                                <p className="text-xs text-slate-500">
+                                  {t.specialization} · {t.email}
+                                </p>
+                              </td>
+                              <td className="py-3 px-4 text-slate-700">
+                                {t.assignedClassName || 'All Classes'}
+                              </td>
+                              <td className="py-3 px-4 text-xs">
+                                <span
+                                  className={
+                                    hasPass ? 'text-emerald-700 font-semibold' : 'text-slate-400'
+                                  }
+                                >
+                                  {hasPass ? 'Password Active' : 'No Password Set'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openPasswordModal({
+                                        role: 'teacher',
+                                        linkedEntityId: t.id,
+                                        username: t.employeeId,
+                                        email: t.email,
+                                        name: t.name,
+                                        phone: t.phone,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                                  >
+                                    <KeyRound className="w-3.5 h-3.5" />
+                                    {hasPass ? 'Reset Password' : 'Create Password'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(`/api/admin/teachers/${t.id}`, t.name)}
+                                    className="p-1.5 text-slate-400 hover:text-red-600"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1088,7 +1762,9 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
             {/* PARENTS MANAGEMENT */}
             {tab === 'parents' && (
               <div className="space-y-6">
-                <h1 className="font-display text-2xl font-bold text-slate-900">Manage Parents</h1>
+                <h1 className="font-display text-2xl font-bold text-slate-900">
+                  Manage Parents & Parent Passwords
+                </h1>
                 <form
                   onSubmit={handleAddParent}
                   className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
@@ -1103,35 +1779,37 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                   <input
                     required
                     type="email"
-                    placeholder="Google Sign-In Email"
+                    placeholder="Parent Login Email"
                     value={newParent.email}
                     onChange={(e) => setNewParent((p) => ({ ...p, email: e.target.value }))}
                     className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                   <input
                     required
-                    placeholder="Phone Number"
+                    placeholder="Mobile / WhatsApp Number"
                     value={newParent.phone}
                     onChange={(e) =>
                       setNewParent((p) => ({
                         ...p,
                         phone: e.target.value,
-                        whatsappNumber: p.whatsappNumber || e.target.value,
+                        whatsappNumber: e.target.value,
                       }))
                     }
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                  <input
-                    required
-                    placeholder="WhatsApp Number"
-                    value={newParent.whatsappNumber}
-                    onChange={(e) => setNewParent((p) => ({ ...p, whatsappNumber: e.target.value }))}
                     className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                   <input
                     placeholder="Occupation"
                     value={newParent.occupation}
                     onChange={(e) => setNewParent((p) => ({ ...p, occupation: e.target.value }))}
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="password"
+                    placeholder="Set Parent Password"
+                    value={newParent.portalPassword}
+                    onChange={(e) =>
+                      setNewParent((p) => ({ ...p, portalPassword: e.target.value }))
+                    }
                     className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                   <button
@@ -1149,32 +1827,64 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                           <th className="py-3 px-4">Parent Name</th>
-                          <th className="py-3 px-4">Email</th>
-                          <th className="py-3 px-4">WhatsApp</th>
-                          <th className="py-3 px-4">Occupation</th>
-                          <th className="py-3 px-4 text-right">Remove</th>
+                          <th className="py-3 px-4">Email & WhatsApp</th>
+                          <th className="py-3 px-4">Portal Login</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {parents.map((pr) => (
-                          <tr key={pr.id}>
-                            <td className="py-3 px-4 font-semibold text-slate-900">{pr.name}</td>
-                            <td className="py-3 px-4 text-slate-600">{pr.email}</td>
-                            <td className="py-3 px-4 font-mono text-xs text-slate-700">
-                              {pr.whatsappNumber}
-                            </td>
-                            <td className="py-3 px-4 text-slate-600">{pr.occupation || '—'}</td>
-                            <td className="py-3 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(`/api/admin/parents/${pr.id}`, pr.name)}
-                                className="p-1.5 text-slate-400 hover:text-red-600"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        {parents.map((pr) => {
+                          const hasPass = hasCredential('parent', pr.id, pr.email);
+                          return (
+                            <tr key={pr.id}>
+                              <td className="py-3 px-4">
+                                <p className="font-semibold text-slate-900">{pr.name}</p>
+                                <p className="text-xs text-slate-500">{pr.occupation || 'Parent'}</p>
+                              </td>
+                              <td className="py-3 px-4 text-xs text-slate-600">
+                                <p>{pr.email}</p>
+                                <p className="font-mono">{pr.whatsappNumber}</p>
+                              </td>
+                              <td className="py-3 px-4 text-xs">
+                                <span
+                                  className={
+                                    hasPass ? 'text-emerald-700 font-semibold' : 'text-slate-400'
+                                  }
+                                >
+                                  {hasPass ? 'Password Active' : 'No Password Set'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openPasswordModal({
+                                        role: 'parent',
+                                        linkedEntityId: pr.id,
+                                        username: pr.email,
+                                        email: pr.email,
+                                        name: pr.name,
+                                        phone: pr.whatsappNumber || pr.phone,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                                  >
+                                    <KeyRound className="w-3.5 h-3.5" />
+                                    {hasPass ? 'Reset Password' : 'Create Password'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(`/api/admin/parents/${pr.id}`, pr.name)}
+                                    className="p-1.5 text-slate-400 hover:text-red-600"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1461,7 +2171,6 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                   </button>
                 </div>
 
-                {/* Generate Fee Invoice Form */}
                 <form
                   onSubmit={handleCreateFee}
                   className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3"
@@ -1526,7 +2235,6 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                   </button>
                 </form>
 
-                {/* Filter buttons */}
                 <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg">
                   {(['all', 'pending', 'overdue', 'paid'] as const).map((status) => (
                     <button
@@ -1679,7 +2387,9 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                       <input
                         type="date"
                         value={newNotice.eventDate}
-                        onChange={(e) => setNewNotice((p) => ({ ...p, eventDate: e.target.value }))}
+                        onChange={(e) =>
+                          setNewNotice((p) => ({ ...p, eventDate: e.target.value }))
+                        }
                         className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
                       />
                       <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
@@ -1771,7 +2481,9 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
                     </label>
                     <input
                       value={siteForm.academicYear}
-                      onChange={(e) => setSiteForm((p) => ({ ...p, academicYear: e.target.value }))}
+                      onChange={(e) =>
+                        setSiteForm((p) => ({ ...p, academicYear: e.target.value }))
+                      }
                       className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
                     />
                   </div>
@@ -1904,48 +2616,276 @@ export function AdminDashboard({ settings, onSettingsUpdated }: AdminDashboardPr
               </form>
             )}
 
-            {/* USERS & ROLES */}
+            {/* LOGINS & PASSWORDS MANAGEMENT */}
             {tab === 'users' && (
               <div className="space-y-6">
-                <h1 className="font-display text-2xl font-bold text-slate-900">
-                  Registered Portal Users & Role Access
-                </h1>
-                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                        <th className="py-3 px-4">Name</th>
-                        <th className="py-3 px-4">Email</th>
-                        <th className="py-3 px-4">Role</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {usersList.map((u) => (
-                        <tr key={u.id}>
-                          <td className="py-3 px-4 font-medium text-slate-900">{u.name || '—'}</td>
-                          <td className="py-3 px-4 text-slate-600">{u.email}</td>
-                          <td className="py-3 px-4">
-                            <select
-                              value={u.role}
-                              onChange={(e) => handleUpdateUserRole(u.id, e.target.value)}
-                              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md font-semibold"
-                            >
-                              <option value="admin">Admin</option>
-                              <option value="teacher">Teacher</option>
-                              <option value="parent">Parent</option>
-                              <option value="student">Student</option>
-                            </select>
-                          </td>
-                        </tr>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h1 className="font-display text-2xl font-bold text-slate-900">
+                      Portal Logins & Password Management
+                    </h1>
+                    <p className="text-sm text-slate-600 mt-0.5">
+                      Create or reset passwords for Teachers, Parents, Students, or update your
+                      Admin password.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openPasswordModal({
+                        role: 'admin',
+                        linkedEntityId: null,
+                        username: 'admin',
+                        email: 'admin@crestviewacademy.edu.in',
+                        name: 'School Administrator',
+                        phone: settings.phone,
+                      })
+                    }
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg self-start sm:self-auto"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    Change Admin Password
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="bg-white border border-slate-200 rounded-xl p-5">
+                    <h2 className="font-display font-semibold text-slate-900 text-sm mb-3">
+                      Teachers ({teachers.length})
+                    </h2>
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {teachers.map((t) => (
+                        <div key={t.id} className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0">
+                          <div>
+                            <p className="font-semibold text-slate-900">{t.name}</p>
+                            <p className="font-mono text-slate-500">{t.employeeId}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openPasswordModal({
+                                role: 'teacher',
+                                linkedEntityId: t.id,
+                                username: t.employeeId,
+                                email: t.email,
+                                name: t.name,
+                                phone: t.phone,
+                              })
+                            }
+                            className="text-blue-700 font-semibold hover:underline"
+                          >
+                            {hasCredential('teacher', t.id, t.email) ? 'Reset' : 'Set Pass'}
+                          </button>
+                        </div>
                       ))}
-                    </tbody>
-                  </table>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-xl p-5">
+                    <h2 className="font-display font-semibold text-slate-900 text-sm mb-3">
+                      Parents ({parents.length})
+                    </h2>
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {parents.map((p) => (
+                        <div key={p.id} className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0">
+                          <div className="min-w-0 pr-2">
+                            <p className="font-semibold text-slate-900 truncate">{p.name}</p>
+                            <p className="text-slate-500 truncate">{p.email}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openPasswordModal({
+                                role: 'parent',
+                                linkedEntityId: p.id,
+                                username: p.email,
+                                email: p.email,
+                                name: p.name,
+                                phone: p.whatsappNumber || p.phone,
+                              })
+                            }
+                            className="text-blue-700 font-semibold hover:underline shrink-0"
+                          >
+                            {hasCredential('parent', p.id, p.email) ? 'Reset' : 'Set Pass'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-xl p-5">
+                    <h2 className="font-display font-semibold text-slate-900 text-sm mb-3">
+                      Students ({students.length})
+                    </h2>
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {students.map((s) => (
+                        <div key={s.id} className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0">
+                          <div>
+                            <p className="font-semibold text-slate-900">{s.name}</p>
+                            <p className="font-mono text-slate-500">{s.rollNumber}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openPasswordModal({
+                                role: 'student',
+                                linkedEntityId: s.id,
+                                username: s.rollNumber,
+                                email:
+                                  s.email ||
+                                  `${s.rollNumber.toLowerCase()}@student.crestview.edu.in`,
+                                name: s.name,
+                                phone: s.phone || s.parentPhone || '',
+                              })
+                            }
+                            className="text-blue-700 font-semibold hover:underline"
+                          >
+                            {hasCredential('student', s.id, s.email) ? 'Reset' : 'Set Pass'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-slate-200">
+                    <h2 className="font-display font-semibold text-sm text-slate-900">
+                      Active Portal Accounts
+                    </h2>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                          <th className="py-3 px-4">Name</th>
+                          <th className="py-3 px-4">Login ID / Username</th>
+                          <th className="py-3 px-4">Email</th>
+                          <th className="py-3 px-4">Role</th>
+                          <th className="py-3 px-4 text-right">Password</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {usersList.map((u) => (
+                          <tr key={u.id}>
+                            <td className="py-3 px-4 font-medium text-slate-900">{u.name || '—'}</td>
+                            <td className="py-3 px-4 font-mono text-xs text-blue-700 font-semibold">
+                              {u.username || u.email}
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-600">{u.email}</td>
+                            <td className="py-3 px-4 text-xs font-semibold capitalize text-slate-800">
+                              {u.role}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openPasswordModal({
+                                    role: u.role,
+                                    linkedEntityId: u.linkedEntityId ?? null,
+                                    username: u.username || u.email,
+                                    email: u.email,
+                                    name: u.name,
+                                    phone: u.phone,
+                                  })
+                                }
+                                className="text-xs font-semibold text-blue-700 hover:underline"
+                              >
+                                Reset Password
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             )}
           </>
         )}
       </div>
+
+      {/* Create / Reset Portal Password Modal */}
+      {passwordTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPasswordTarget(null)}
+        >
+          <div
+            className="bg-white rounded-xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="font-display font-bold text-slate-900">
+                  Set Portal Login Password
+                </h3>
+                <p className="text-xs text-slate-500 capitalize">
+                  {passwordTarget.role} · {passwordTarget.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasswordTarget(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCredential} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Login ID / Username
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={usernameDraft}
+                  onChange={(e) => setUsernameDraft(e.target.value)}
+                  className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Share this Login ID and password with the {passwordTarget.role} to sign in.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  New Password (min 4 characters)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={4}
+                  value={passwordDraft}
+                  onChange={(e) => setPasswordDraft(e.target.value)}
+                  placeholder="Enter password to assign"
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPasswordTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="px-5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-60"
+                >
+                  {savingPassword ? 'Saving...' : 'Save Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {payingFee && (
         <PaymentModal

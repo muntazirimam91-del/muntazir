@@ -1,103 +1,24 @@
 import { Request, Response, NextFunction } from 'express';
-import { DecodedIdToken } from 'firebase-admin/auth';
-import { eq, sql } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { parents, students, teachers, users } from '../db/schema.ts';
+import { users } from '../db/schema.ts';
+import { verifySessionToken } from '../server/password.ts';
 
 export type UserRole = 'admin' | 'teacher' | 'student' | 'parent';
 
 export interface DbUserRecord {
   id: number;
   uid: string;
+  username: string;
   email: string;
   name: string;
   role: UserRole;
   phone: string;
+  linkedEntityId: number | null;
 }
 
 export interface AuthRequest extends Request {
-  firebaseUser?: DecodedIdToken;
   appUser?: DbUserRecord;
-}
-
-const OWNER_EMAIL = 'muntazirimam91@gmail.com';
-
-async function syncUserInDatabase(decoded: DecodedIdToken): Promise<DbUserRecord> {
-  const email = (decoded.email ?? '').toLowerCase().trim();
-  const displayName = decoded.name ?? email.split('@')[0] ?? 'User';
-
-  const existing = await db
-    .select()
-    .from(users)
-    .where(eq(users.uid, decoded.uid))
-    .limit(1);
-
-  if (existing.length > 0) {
-    const userRow = existing[0];
-    if (email === OWNER_EMAIL && userRow.role !== 'admin') {
-      const updated = await db
-        .update(users)
-        .set({ role: 'admin', email, name: displayName })
-        .where(eq(users.uid, decoded.uid))
-        .returning();
-      return updated[0] as DbUserRecord;
-    }
-    return userRow as DbUserRecord;
-  }
-
-  // Determine initial role cleanly
-  let resolvedRole: UserRole = 'parent';
-  const [{ count: totalUsers }] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(users);
-
-  if (email === OWNER_EMAIL || totalUsers === 0) {
-    resolvedRole = 'admin';
-  } else if (email) {
-    const matchedTeacher = await db
-      .select({ id: teachers.id })
-      .from(teachers)
-      .where(sql`lower(${teachers.email}) = ${email}`)
-      .limit(1);
-    if (matchedTeacher.length > 0) {
-      resolvedRole = 'teacher';
-    } else {
-      const matchedStudent = await db
-        .select({ id: students.id })
-        .from(students)
-        .where(sql`lower(${students.email}) = ${email}`)
-        .limit(1);
-      if (matchedStudent.length > 0) {
-        resolvedRole = 'student';
-      } else {
-        const matchedParent = await db
-          .select({ id: parents.id })
-          .from(parents)
-          .where(sql`lower(${parents.email}) = ${email}`)
-          .limit(1);
-        if (matchedParent.length > 0) {
-          resolvedRole = 'parent';
-        }
-      }
-    }
-  }
-
-  const inserted = await db
-    .insert(users)
-    .values({
-      uid: decoded.uid,
-      email,
-      name: displayName,
-      role: resolvedRole,
-    })
-    .onConflictDoUpdate({
-      target: users.uid,
-      set: { email, name: displayName },
-    })
-    .returning();
-
-  return inserted[0] as DbUserRecord;
 }
 
 export const requireAuth = async (
@@ -110,15 +31,41 @@ export const requireAuth = async (
     return res.status(401).json({ error: 'Unauthorized: Missing authentication token' });
   }
 
-  const token = authHeader.split('Bearer ')[1];
+  const token = authHeader.split('Bearer ')[1]?.trim();
+  if (!token) {
+    return res.status(401).json({ error: 'Unauthorized: Empty token' });
+  }
+
+  const payload = verifySessionToken(token);
+  if (!payload) {
+    return res.status(401).json({ error: 'Unauthorized: Invalid or expired session' });
+  }
+
   try {
-    const decodedToken = await adminAuth.verifyIdToken(token);
-    req.firebaseUser = decodedToken;
-    req.appUser = await syncUserInDatabase(decodedToken);
+    const [userRow] = await db
+      .select({
+        id: users.id,
+        uid: users.uid,
+        username: users.username,
+        email: users.email,
+        name: users.name,
+        role: users.role,
+        phone: users.phone,
+        linkedEntityId: users.linkedEntityId,
+      })
+      .from(users)
+      .where(eq(users.id, payload.userId))
+      .limit(1);
+
+    if (!userRow) {
+      return res.status(401).json({ error: 'Unauthorized: User account no longer exists' });
+    }
+
+    req.appUser = userRow as DbUserRecord;
     next();
   } catch (error) {
-    console.error('Auth verification failed:', error);
-    return res.status(401).json({ error: 'Unauthorized: Invalid or expired session' });
+    console.error('Auth user lookup failed:', error);
+    return res.status(500).json({ error: 'Authentication verification failed' });
   }
 };
 
